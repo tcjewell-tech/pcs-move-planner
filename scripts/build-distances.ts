@@ -53,6 +53,12 @@ writeFileSync(
   'src/data/distances.json',
   // `built` is the age of the oldest response used, not the day of this run.
   // shortcut: read from cache file times; store the date in each entry if the cache is ever copied without them.
-  JSON.stringify({ source: 'OSRM router.project-osrm.org (OpenStreetMap), driving', built: new Date(oldest).toISOString().slice(0, 10), miles: out }) + '\n',
+  // `miles` is the upper triangle in `ids` order: row i holds the posts after it, so miles[i][0] is the pair (i, i + 1).
+  JSON.stringify({
+    source: 'OSRM router.project-osrm.org (OpenStreetMap), driving',
+    built: new Date(oldest).toISOString().slice(0, 10),
+    ids: insts.map((i) => i.id),
+    miles: insts.map((a, n) => insts.slice(n + 1).map((b) => out[`${a.id}|${b.id}`])),
+  }) + '\n',
 )
 console.log(`wrote ${pairs.length} pairs (${fetched} fetched, ${Object.values(out).filter((v) => v === null).length} without a road route)`)

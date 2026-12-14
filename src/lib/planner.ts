@@ -32,7 +32,8 @@ export interface PlannerFormState {
 export const MAX_DAYS = 365
 export const MAX_MILES = 25_000
 
-const byId = (id: string) => installations.find((i) => i.id === id) ?? null
+const listed = new Map(installations.map((i) => [i.id, i]))
+const byId = (id: string) => listed.get(id) ?? null
 
 export const defaultForm = (today: ISODate): PlannerFormState => ({
   from: byId('bragg'), to: byId('leavenworth'), reportDate: addDays(today, 90), grade: 'E-7', withDeps: true,
@@ -45,16 +46,18 @@ export const defaultForm = (today: ISODate): PlannerFormState => ({
 // ─── Number inputs ───────────────────────────────────────────────────────────
 // Each returns the text the box should show, which is exactly the value the plan uses.
 
+const days = (v: string) => Math.min(MAX_DAYS, Math.max(0, Math.floor(Number(v) || 0)))
+const miles = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? null : Math.min(MAX_MILES, Math.max(0, Math.round(Number(v)))))
+const dueDay = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? null : Math.min(31, Math.max(1, Math.floor(Number(v)))))
+
 /** Whole days 0–365; blank or unreadable → 0. */
-export const normalizeDays = (v: string) => String(Math.min(MAX_DAYS, Math.max(0, Math.floor(Number(v) || 0))))
+export const normalizeDays = (v: string) => String(days(v))
 /** Whole miles 0–25,000, or blank (use the stored distance). */
-export const normalizeMiles = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? '' : String(Math.min(MAX_MILES, Math.max(0, Math.round(Number(v))))))
+export const normalizeMiles = (v: string) => String(miles(v) ?? '')
 /** Day of month 1–31, or blank (no lease). */
-export const normalizeDueDay = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? '' : String(Math.min(31, Math.max(1, Math.floor(Number(v))))))
+export const normalizeDueDay = (v: string) => String(dueDay(v) ?? '')
 /** While typing: only cap the value, so a half-typed number isn't rewritten under the cursor. */
 export const capped = (v: string, max = MAX_DAYS) => (Number(v) > max ? String(max) : v)
-
-const days = (v: string) => Number(normalizeDays(v))
 
 // ─── The plan ────────────────────────────────────────────────────────────────
 
@@ -64,14 +67,13 @@ export const planKey = (from: Installation, to: Installation) => `${from.id}-to-
 export function createMovePlan(form: PlannerFormState, today: ISODate, data: Bah | null = bundledBah) {
   const { from, to } = form
   const computedMiles = from && to ? drivingMiles(from.id, to.id) : null
-  const dtod = normalizeMiles(form.dtod)
-  const milesFromDtod = dtod !== '' // 0 is a real DTOD answer: a local move
-  const miles = milesFromDtod ? Number(dtod) : computedMiles
-  const travelDays = miles === null ? null : povTravelDays(miles) // null = unknown, never 0
+  const dtod = miles(form.dtod)
+  const milesFromDtod = dtod !== null // 0 is a real DTOD answer: a local move
+  const usedMiles = dtod ?? computedMiles
+  const travelDays = usedMiles === null ? null : povTravelDays(usedMiles) // null = unknown, never 0
   const oconus = !!(from && to && (isOconus(from) || isOconus(to)))
   const report = isPlanDate(form.reportDate) ? form.reportDate : null
   const reportWeekend = !!report && isWeekend(report)
-  const rent = normalizeDueDay(form.rentDueDay)
 
   const plan = report && travelDays !== null
     ? buildPlan({
@@ -79,7 +81,7 @@ export function createMovePlan(form: PlannerFormState, today: ISODate, data: Bah
         leaveDays: days(form.leaveDays), ptdyDays: days(form.ptdyDays), ptdyPlacement: form.ptdyPlacement,
         signOutDayWorked: form.signOutDayWorked, signInDayNotCharged: form.signInNotCharged,
         tleOld: days(form.tleOld), tleNew: days(form.tleNew),
-        rentDueDay: rent === '' ? null : Number(rent),
+        rentDueDay: dueDay(form.rentDueDay),
         noticeDate: isPlanDate(form.noticeDate) ? form.noticeDate : null,
         vacateDate: isPlanDate(form.vacateDate) ? form.vacateDate : null,
         outprocessingLeadDays: days(form.outLead), packoutLeadDays: days(form.packLead),
@@ -90,7 +92,7 @@ export function createMovePlan(form: PlannerFormState, today: ISODate, data: Bah
   const warnings = [
     ...(plan?.warnings ?? []),
     ...(staleBah ? [staleBah] : []),
-    ...inputWarnings({ reportDate: form.reportDate, noticeDate: form.noticeDate, vacateDate: form.vacateDate, milesUnknown: miles === null && !!from && !!to, stations: [from, to].filter((i) => i !== null) }),
+    ...inputWarnings({ reportDate: form.reportDate, noticeDate: form.noticeDate, vacateDate: form.vacateDate, milesUnknown: usedMiles === null && !!from && !!to, stations: [from, to].filter((i) => i !== null) }),
   ]
 
   const bahFrom = from && bahFor(from, data)
@@ -100,7 +102,7 @@ export function createMovePlan(form: PlannerFormState, today: ISODate, data: Bah
   const b = bahTo?.[dep][form.grade]
   const bahChange = a !== undefined && b !== undefined ? { monthly: b - a, annual: (b - a) * 12 } : null
 
-  return { computedMiles, miles, milesFromDtod, travelDays, oconus, report, reportWeekend, plan, warnings, bahFrom, bahTo, bahChange, planKey: from && to ? planKey(from, to) : null }
+  return { computedMiles, miles: usedMiles, milesFromDtod, travelDays, oconus, report, reportWeekend, plan, warnings, bahFrom, bahTo, bahChange, planKey: from && to ? planKey(from, to) : null }
 }
 
 // ─── Share links ─────────────────────────────────────────────────────────────
@@ -133,15 +135,17 @@ export function fromSearch(search: string, today: ISODate, data: Bah | null = bu
   const flag = (v: string | null, fallback: boolean) => (v === '1' ? true : v === '0' ? false : fallback)
   const rent = get('rent')
   const dtod = get('dtod')
+  const grade = get('grade')
+  const ptdyAt = get('ptdyAt')
   return {
     from: station(get('from'), d.from),
     to: station(get('to'), d.to),
     reportDate: date(get('report'), d.reportDate),
-    grade: GRADES.includes(get('grade') ?? '') ? get('grade')! : d.grade,
+    grade: grade !== null && GRADES.includes(grade) ? grade : d.grade,
     withDeps: flag(get('deps'), d.withDeps),
     leaveDays: count(get('leave'), d.leaveDays),
     ptdyDays: count(get('ptdy'), d.ptdyDays),
-    ptdyPlacement: PLACEMENTS.find((x) => x === get('ptdyAt')) ?? d.ptdyPlacement,
+    ptdyPlacement: PLACEMENTS.find((x) => x === ptdyAt) ?? d.ptdyPlacement,
     signOutDayWorked: flag(get('soWorked'), d.signOutDayWorked),
     signInNotCharged: flag(get('siFree'), d.signInNotCharged),
     // Blank means no lease; anything else unreadable keeps the default.

@@ -1,19 +1,24 @@
 import { addDays, isPlanDate, type TimelineItem } from './rules'
 
-const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n')
+const esc = (s: string) => s.replace(/[\\;,\n]/g, (c) => (c === '\n' ? '\\n' : `\\${c}`))
 
 /** RFC 5545 line folding: lines longer than 75 octets continue with a leading space. */
 function fold(line: string): string {
   const parts: string[] = []
-  let cur = ''
-  for (const ch of line) {
-    if (new TextEncoder().encode(cur + ch).length > (parts.length ? 74 : 75)) {
-      parts.push(cur)
-      cur = ''
+  let start = 0
+  let octets = 0
+  for (let i = 0; i < line.length;) {
+    const cp = line.codePointAt(i)!
+    const size = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4 // UTF-8 length
+    if (octets + size > (parts.length ? 74 : 75)) {
+      parts.push(line.slice(start, i))
+      start = i
+      octets = 0
     }
-    cur += ch
+    octets += size
+    i += cp > 0xffff ? 2 : 1 // never split a surrogate pair
   }
-  return [...parts, cur].join('\r\n ')
+  return [...parts, line.slice(start)].join('\r\n ')
 }
 
 /** What a download remembers about an event, enough to cancel it later. `planKey` is set only for another move's event. */

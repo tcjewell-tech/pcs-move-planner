@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { bahFor, drivingMiles, installations, zipStation } from './data'
+import { bahFor, bahReady, drivingMiles, installations, zipStation } from './data'
 import { createMovePlan, defaultForm, fromSearch, normalizeDays, normalizeDueDay, normalizeMiles, toSearch, type PlannerFormState } from './planner'
+
+await bahReady
 
 const today = '2026-11-26'
 const post = (id: string) => installations.find((i) => i.id === id)!

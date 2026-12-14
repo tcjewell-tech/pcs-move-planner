@@ -13,7 +13,7 @@ const iso = (d: Date): ISODate => d.toISOString().slice(0, 10)
 export const addDays = (s: ISODate, n: number): ISODate => iso(new Date(toDate(s).getTime() + n * DAY_MS))
 /** b − a in days. */
 export const daysBetween = (a: ISODate, b: ISODate) => Math.round((toDate(b).getTime() - toDate(a).getTime()) / DAY_MS)
-export const isWeekend = (s: ISODate) => [0, 6].includes(toDate(s).getUTCDay())
+export const isWeekend = (s: ISODate) => toDate(s).getUTCDay() % 6 === 0 // Sunday is 0, Saturday 6
 /** A complete, real date in 1900–2099. Check user-entered dates with this before any date math. */
 export const isPlanDate = (s: string) => {
   if (!/^(19|20)\d{2}-\d{2}-\d{2}$/.test(s)) return false
@@ -274,7 +274,7 @@ export function buildPlan(p: PlanInputs) {
       items.push({ id: 'scra-end', date: scra.forward.termination, label: 'Lease termination effective', category: 'Housing', source: '50 U.S.C. §3955(d)(1)', kind: 'computed' })
     }
   }
-  items.sort((a, b) => a.date.localeCompare(b.date))
+  items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)) // ISO dates sort as plain text
 
   const warnings: string[] = []
   if (p.reportDate < p.today) warnings.push('Report date is in the past.')

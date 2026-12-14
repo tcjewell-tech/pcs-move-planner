@@ -1,12 +1,12 @@
-import { useEffect, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
+import { use, useCallback, useEffect, useMemo, useState, type ChangeEvent, type FocusEvent, type ReactNode } from 'react'
 import { InstallationPicker } from './InstallationPicker'
-import { BAH_LOOKUP_URL, GRADES, bah, distances, installations } from './lib/data'
-import { removedEvents, replacedEvents, toIcs, toSaved } from './lib/ics'
+import { BAH_LOOKUP_URL, GRADES, bah, bahReady, distances, installations, type Installation } from './lib/data'
 import { MAX_DAYS, MAX_MILES, capped, createMovePlan, defaultForm, fromSearch, normalizeDays, normalizeDueDay, normalizeMiles, toSearch, type PlannerFormState } from './lib/planner'
 import { HOUSE_HUNTING_MAX_DAYS, TLE_CONUS_MAX_DAYS, daysBetween, povTravelSteps, travelBasis, type Kind, type PtdyPlacement } from './lib/rules'
 
 const localToday = () => new Date().toLocaleDateString('en-CA') // local YYYY-MM-DD
-const usd = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format
+const verifiedPosts = installations.filter((i) => !i.unverified).length
 const signedUsd = (n: number) => (n > 0 ? '+' : '') + usd(n)
 const fromToday = (today: string, d: string) => { const n = daysBetween(today, d); return n === 0 ? 'today' : n > 0 ? `in ${n} d` : `${-n} d ago` }
 
@@ -61,17 +61,22 @@ function useTheme() {
   return [theme, setTheme] as const
 }
 
-/** Today's local date, rechecked every minute so a tab left open overnight moves on. */
+/** Today's local date, rechecked at midnight and when the tab is shown again, so a tab left open overnight moves on. */
 function useToday() {
   const [today, setToday] = useState(localToday)
   useEffect(() => {
-    const t = setInterval(() => setToday(localToday()), 60_000)
-    return () => clearInterval(t)
-  }, [])
+    const check = () => setToday(localToday())
+    const now = new Date()
+    // One second past midnight, so a timer that fires a little early still lands on the new day.
+    const t = setTimeout(check, new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime() + 1000)
+    document.addEventListener('visibilitychange', check)
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', check) }
+  }, [today]) // a new day sets the next midnight's timer
   return today
 }
 
 export default function App() {
+  use(bahReady) // main.tsx shows a loading line until the rates are in (or have failed: the app runs without them)
   const [theme, setTheme] = useTheme()
   const today = useToday()
   // The URL holds the whole form, so a bookmark or a texted link reopens the same plan. It goes in the
@@ -80,9 +85,13 @@ export default function App() {
   const [copied, setCopied] = useState('')
   const set = <K extends keyof PlannerFormState>(k: K) => (v: PlannerFormState[K]) => setForm((f) => ({ ...f, [k]: v }))
 
+  // Written once typing pauses: browsers limit how often a page may change its address.
   useEffect(() => {
-    const hash = `#${toSearch(form)}`
-    if (hash !== window.location.hash || window.location.search) window.history.replaceState(null, '', window.location.pathname + hash)
+    const t = setTimeout(() => {
+      const hash = `#${toSearch(form)}`
+      if (hash !== window.location.hash || window.location.search) window.history.replaceState(null, '', window.location.pathname + hash)
+    }, 200)
+    return () => clearTimeout(t)
   }, [form])
   useEffect(() => {
     if (!copied) return
@@ -91,12 +100,15 @@ export default function App() {
   }, [copied])
 
   // A DTOD override belongs to one pair of stations, so changing either clears it.
-  const pickStation = (k: 'from' | 'to') => (i: PlannerFormState['from']) => setForm((f) => ({ ...f, [k]: i, dtod: '' }))
+  // Stable functions, so a picker only renders again when its own station changes.
+  const pickFrom = useCallback((i: Installation) => setForm((f) => ({ ...f, from: i, dtod: '' })), [])
+  const pickTo = useCallback((i: Installation) => setForm((f) => ({ ...f, to: i, dtod: '' })), [])
   const swap = () => setForm((f) => ({ ...f, from: f.to, to: f.from, dtod: '' }))
   const copyLink = () => {
     const failed = () => setCopied('Copy failed — copy the address bar')
     if (!navigator.clipboard) return failed() // only offered on https and localhost
-    navigator.clipboard.writeText(window.location.href).then(() => setCopied('Copied'), failed)
+    // Built from the form: the address bar can be a moment behind it.
+    navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}#${toSearch(form)}`).then(() => setCopied('Copied'), failed)
   }
   /** Props for a number box: capped while typing, normalized on leaving it, so it shows the value used. */
   const numberProps = (k: 'leaveDays' | 'ptdyDays' | 'tleOld' | 'tleNew' | 'outLead' | 'packLead' | 'rentDueDay' | 'dtod') => {
@@ -108,13 +120,17 @@ export default function App() {
     }
   }
 
-  const m = createMovePlan(form, today)
+  const m = useMemo(() => createMovePlan(form, today), [form, today])
   const { plan } = m
   const basis = travelBasis(m.oconus)
   const dep = form.withDeps ? 'with' : 'without'
 
-  const downloadIcs = () => {
+  const downloadIcs = async () => {
     if (!plan || !form.from || !form.to || !m.planKey) return
+    // Loaded on first use: most visits never download a calendar.
+    const ics = await import('./lib/ics').catch(() => null)
+    if (!ics) return setCopied('Download failed — check your connection')
+    const { removedEvents, replacedEvents, toIcs, toSaved } = ics
     // The last download of this move, so events since removed from it can be cancelled. Another move keeps its own.
     const storeKey = `icsEvents:${m.planKey}`
     const route = `${form.from.name} → ${form.to.name}`
@@ -133,8 +149,8 @@ export default function App() {
         localStorage.removeItem(`icsEvents:${last.planKey}`)
       } catch { /* storage blocked */ }
     }
-    const ics = toIcs(plan.items, { fromName: form.from.name, toName: form.to.name, planKey: m.planKey }, removed)
-    const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }))
+    const file = toIcs(plan.items, { fromName: form.from.name, toName: form.to.name, planKey: m.planKey }, removed)
+    const url = URL.createObjectURL(new Blob([file], { type: 'text/calendar' }))
     Object.assign(document.createElement('a'), { href: url, download: 'pcs-timeline.ics' }).click()
     URL.revokeObjectURL(url)
     try {
@@ -187,9 +203,9 @@ export default function App() {
 
       <div className="grid gap-4 lg:grid-cols-[360px_1fr]">
         <form className="space-y-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900 print:hidden" onSubmit={(e) => e.preventDefault()}>
-          <InstallationPicker label="Current duty station" value={form.from} onChange={pickStation('from')} />
+          <InstallationPicker label="Current duty station" value={form.from} onChange={pickFrom} />
           <button type="button" className="btn w-full" onClick={swap} disabled={!form.from && !form.to}>⇅ Swap Stations</button>
-          <InstallationPicker label="Gaining duty station" value={form.to} onChange={pickStation('to')} />
+          <InstallationPicker label="Gaining duty station" value={form.to} onChange={pickTo} />
           {bah && <p className="text-xs text-slate-600 dark:text-slate-400">Station not listed? Type its 5-digit ZIP code in either box.</p>}
           <Field label="Report date (from orders)"><input type="date" className="field" value={form.reportDate} onChange={(e) => set('reportDate')(e.target.value)} required /></Field>
           <div className="grid grid-cols-2 gap-3">
@@ -324,7 +340,7 @@ export default function App() {
           )}
 
           <footer className="text-xs text-slate-600 dark:text-slate-400">
-            Data: BAH — DoD Defense Travel Management Office rate file{bah ? ` (${bah.year})` : ''}; distances — {distances.source}, built {distances.built}; installations — {installations.filter((i) => !i.unverified).length} of {installations.length} posts passed checks (see VERIFY.md).
+            Data: BAH — DoD Defense Travel Management Office rate file{bah ? ` (${bah.year})` : ''}; distances — {distances.source}, built {distances.built}; installations — {verifiedPosts} of {installations.length} posts passed checks (see VERIFY.md).
             Rules: JTR pars. 050205, 050601; AR 600-8-10 (3 Jun 2020); 50 U.S.C. §3955.
           </footer>
         </div>

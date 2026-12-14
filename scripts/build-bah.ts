@@ -8,7 +8,7 @@
  * Fails loudly on any layout it does not recognise. Never estimates a rate.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { unzip } from './lib.ts'
+import { encodeZipRuns, unzip } from './lib.ts'
 
 const RAW = 'data-raw'
 const OUT_DIR = 'scripts/.cache/bah'
@@ -83,17 +83,30 @@ if (Object.keys(zipToMha).length < 30000) fail(`only ${Object.keys(zipToMha).len
 const o7up = mhas.filter((m) => ['O-8', 'O-9', 'O-10'].some((g) => withDeps[m][g] !== withDeps[m]['O-7'] || without[m][g] !== without[m]['O-7']))
 console.log(o7up.length ? `O-8..O-10 differ from O-7 in ${o7up.length} MHAs` : 'O-8, O-9, O-10 equal O-7 in every MHA (both files)')
 
-const rateTable = Object.fromEntries(mhas.map((m) => [m, { with: withDeps[m], without: without[m] }]))
+// Compact layout, one entry per rated MHA in `mhas` order (decodeBah in src/lib/data.ts reads it):
+// rates as [with, without] in GRADES order, ZIPs as runs. ZIPs in an MHA without rates are left out;
+// the app never showed a rate for them.
+const zipsByMha: Record<string, number[]> = {}
+for (const [zip, mha] of Object.entries(zipToMha)) (zipsByMha[mha] ??= []).push(Number(zip))
+const inOrder = (r: Record<string, number>) => GRADES.map((g) => r[g])
 mkdirSync('src/data/bah', { recursive: true })
 writeFileSync(
   'src/data/bah/bah.json',
-  JSON.stringify({ year, source: `DoD BAH ASCII rate file ${year} (${w.file}, ${wo.file}, ${zm.file}, ${mn.file})`, mhaNames, zipToMha, rates: rateTable }) + '\n',
+  JSON.stringify({
+    year,
+    source: `DoD BAH ASCII rate file ${year} (${w.file}, ${wo.file}, ${zm.file}, ${mn.file})`,
+    mhas,
+    names: mhas.map((m) => mhaNames[m] ?? m),
+    rates: mhas.map((m) => [inOrder(withDeps[m]), inOrder(without[m])]),
+    zips: mhas.map((m) => encodeZipRuns(zipsByMha[m] ?? [])),
+  }) + '\n',
 )
+const unrated = Object.values(zipToMha).filter((m) => !withDeps[m]).length
 
 // Every installation ZIP must resolve to an MHA with rates.
 const insts: { id: string; zip: string }[] = JSON.parse(readFileSync('src/data/installations.json', 'utf8'))
 for (const i of insts) {
   const mha = zipToMha[i.zip]
-  console.log(`${mha && rateTable[mha] ? 'ok  ' : 'MISS'} ${i.id.padEnd(12)} ${i.zip} → ${mha ?? '-'} ${mha ? mhaNames[mha] ?? '(no name)' : ''}`)
+  console.log(`${mha && withDeps[mha] ? 'ok  ' : 'MISS'} ${i.id.padEnd(12)} ${i.zip} → ${mha ?? '-'} ${mha ? mhaNames[mha] ?? '(no name)' : ''}`)
 }
-console.log(`\nwrote ${year}: ${mhas.length} MHAs, ${Object.keys(zipToMha).length} ZIPs`)
+console.log(`\nwrote ${year}: ${mhas.length} MHAs, ${Object.keys(zipToMha).length - unrated} ZIPs (${unrated} more are in an MHA without rates and were left out)`)

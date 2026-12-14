@@ -1,8 +1,8 @@
-import { useId, useState } from 'react'
+import { memo, useId, useState } from 'react'
 import { bah, bahFor, isZipStation, listedInSameMha, searchInstallations, type Installation } from './lib/data'
 
 /** Typeahead over installation names, aliases and ZIP codes (ARIA 1.2 combobox pattern). */
-export function InstallationPicker({ label, value, onChange }: { label: string; value: Installation | null; onChange: (i: Installation) => void }) {
+export const InstallationPicker = memo(function InstallationPicker({ label, value, onChange }: { label: string; value: Installation | null; onChange: (i: Installation) => void }) {
   const id = useId()
   const [query, setQuery] = useState(value?.name ?? '')
   const [open, setOpen] = useState(false)
@@ -14,7 +14,7 @@ export function InstallationPicker({ label, value, onChange }: { label: string; 
     setQuery(value?.name ?? '')
   }
   const sameArea = value ? listedInSameMha(value) : []
-  const results = searchInstallations(query)
+  const results = open ? searchInstallations(query) : []
   const pick = (i: Installation) => {
     onChange(i)
     setQuery(i.name)
@@ -41,7 +41,7 @@ export function InstallationPicker({ label, value, onChange }: { label: string; 
         onBlur={() => { setOpen(false); setQuery(value?.name ?? '') }}
         onChange={(e) => { setQuery(e.target.value); setOpen(true); setActive(0) }}
         onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setActive((a) => Math.min(a + 1, results.length - 1)) }
+          if (e.key === 'ArrowDown') { e.preventDefault(); if (open) setActive((a) => Math.min(a + 1, results.length - 1)); else setOpen(true) }
           else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)) }
           else if (e.key === 'Enter' && open && results[active]) { e.preventDefault(); pick(results[active]) }
           else if (e.key === 'Escape') setOpen(false)
@@ -80,4 +80,4 @@ export function InstallationPicker({ label, value, onChange }: { label: string; 
       )}
     </div>
   )
-}
+})

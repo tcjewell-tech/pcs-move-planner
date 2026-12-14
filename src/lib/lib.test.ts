@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { bah, bahFor, bahStaleWarning, distances, drivingMiles, installations, isOconus, listedInSameMha, searchInstallations, zipStation, type Bah } from './data'
+import { bah, bahFor, bahReady, bahStaleWarning, decodeBah, distances, drivingMiles, installations, isOconus, listedInSameMha, searchInstallations, zipStation, type Bah } from './data'
 import { removedEvents, replacedEvents, toIcs, toSaved } from './ics'
 import type { TimelineItem } from './rules'
+
+await bahReady
 
 describe('installation search', () => {
   it('finds posts by former name (2023 renames)', () => {
@@ -26,12 +28,30 @@ describe('drivingMiles', () => {
     expect(drivingMiles('schofield', 'jblm')).toBeNull()
   })
   it('has an entry for every pair of posts with coordinates', () => {
-    // Check the key, not the value: pairs with no road route are stored as null.
-    const placed = installations.filter((i) => i.lat !== null && i.lon !== null)
-    const missing = placed.flatMap((a, n) => placed.slice(n + 1)
-      .filter((b) => !(`${a.id}|${b.id}` in distances.miles) && !(`${b.id}|${a.id}` in distances.miles))
-      .map((b) => `${a.id}|${b.id}`))
-    expect(missing).toEqual([])
+    // Check the shape, not the values: pairs with no road route are stored as null.
+    expect(distances.ids).toEqual(installations.filter((i) => i.lat !== null && i.lon !== null).map((i) => i.id))
+    expect(distances.miles.map((row) => row.length)).toEqual(distances.ids.map((_, n) => distances.ids.length - n - 1))
+  })
+  it('reads the triangle in either order', () => {
+    const [a, b, c] = distances.ids
+    expect(drivingMiles(a, b)).toBe(distances.miles[0][0])
+    expect(drivingMiles(c, a)).toBe(distances.miles[0][1])
+    expect(drivingMiles(c, b)).toBe(distances.miles[1][0])
+  })
+})
+
+describe('decodeBah', () => {
+  const data = decodeBah({ year: 2099, source: 'test', mhas: ['MA120', 'NC182'], names: ['BOSTON', 'FORT BRAGG'], rates: [[[1, 2], [3, 4]], [[5, 6], [7, 8]]], zips: ['501,43:3,2064', ''] })
+  it('expands ZIP runs, keeping leading zeros', () => {
+    expect(data.zipToMha).toEqual({ '00501': 'MA120', '00544': 'MA120', '00545': 'MA120', '00546': 'MA120', '02610': 'MA120' })
+  })
+  it('names rates by grade', () => {
+    expect(data.rates.MA120).toEqual({ with: { 'E-1': 1, 'E-2': 2 }, without: { 'E-1': 3, 'E-2': 4 } })
+    expect(data.mhaNames.NC182).toBe('FORT BRAGG')
+  })
+  it('gives the bundled file a rated MHA for every ZIP', () => {
+    expect(Object.keys(bah!.zipToMha).length).toBeGreaterThan(30000)
+    expect(Object.values(bah!.zipToMha).filter((m) => !bah!.rates[m])).toEqual([])
   })
 })
 
